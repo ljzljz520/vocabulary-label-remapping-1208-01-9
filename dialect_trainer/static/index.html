@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>地方音词表跨版本训练工具</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>地方音词表跨版本训练工具</h1>
+  <p class="sub">四核 · 两个训练席轮换字表 · 单机 / 双进程预测对比（容差 0.0002）</p>
+</header>
+<main>
+  <section>
+    <h2>一、载入词表（三份）</h2>
+    <div class="toolbar">
+      <button id="load-example">载入示例词表与录音</button>
+      <span class="hint">也可分别载入本地 CSV（label,word 或每行一词）：</span>
+    </div>
+    <div class="list-cols" id="list-cols"></div>
+  </section>
+
+  <section>
+    <h2>二、版本设置与两行互换</h2>
+    <div class="toolbar">
+      <label>旧标签词表 <select id="old-sel"></select></label>
+      <label>新标签词表 <select id="new-sel"></select></label>
+    </div>
+    <div class="toolbar">
+      <label>互换对象 <select id="swap-target"></select></label>
+      <label>行号 <input id="swap-i" type="number" min="0" value="7"></label>
+      <label>行号 <input id="swap-j" type="number" min="0" value="23"></label>
+      <button id="do-swap">互换两行 → 生成新标签集</button>
+      <span id="swap-msg" class="hint"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>三、旧标签录音试听</h2>
+    <p class="hint">点击 ▶ 试听，按实际读音核对下表中新标签映射；新词表中不存在的词进入未定栏。</p>
+    <table id="rec-table">
+      <thead><tr><th>试听</th><th>录音</th><th>旧标签</th><th>词</th><th>新标签</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>四、更新与评分</h2>
+    <div class="toolbar">
+      <button id="run-single">单机更新（基准）</button>
+      <button id="run-dual">双进程更新（两席轮换）</button>
+      <button id="run-compare" class="primary">对比：单机 vs 双进程</button>
+      <button id="run-perf">性能测试：600 条 × 1 秒</button>
+    </div>
+    <div id="metrics" class="metrics"></div>
+  </section>
+
+  <section>
+    <h2>五、预测对比</h2>
+    <div class="result-cols">
+      <div class="panel">
+        <h3>已知词（逐项对比）</h3>
+        <table id="known-table">
+          <thead><tr>
+            <th>试听</th><th>词</th><th>旧→新标签</th>
+            <th>单机预测</th><th>双进程预测</th><th>逐项差</th><th>判定</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="panel undecided">
+        <h3>未定栏（未知词）</h3>
+        <table id="unknown-table">
+          <thead><tr><th>试听</th><th>录音</th><th>旧标签</th><th>词</th><th>说明</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>
+  <span id="status"></span>
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
