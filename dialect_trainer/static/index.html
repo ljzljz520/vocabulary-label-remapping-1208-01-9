@@ -78,6 +78,55 @@
       </div>
     </div>
   </section>
+
+  <section>
+    <h2>六、公开示范名额：匿名试听与投票</h2>
+    <p class="hint">顾问选送两段录音；40 名听众各拿到一个不透明匿名标记，20 人先听甲后听乙、20 人先听乙后听甲。听众可反复回投/改选；封票前顾问可交换匿名标记，已落账票数按真实录音保持不变。封票后签发入选录音，此后改动不再影响已签样。</p>
+    <div class="toolbar">
+      <label>数据集 <select id="poll-dataset"><option value="example30">example30（30 条）</option></select></label>
+      <label>录音 A <select id="cand-a"></select></label>
+      <label>录音 B <select id="cand-b"></select></label>
+      <button id="create-poll" class="primary">开启动匿名投票</button>
+      <span class="hint">先在第一部分“载入示例词表与录音”以取得可选的录音。</span>
+      <span id="poll-msg" class="hint"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>七、顾问台（按真实录音核对 / 换标 / 封票）</h2>
+    <div class="toolbar">
+      <button id="poll-refresh">刷新</button>
+      <button id="poll-exchange">交换匿名标记（甲↔乙）</button>
+      <button id="poll-seal" class="primary">封票并签发入选录音</button>
+      <span id="poll-state" class="hint"></span>
+    </div>
+    <div id="poll-audit" class="metrics"></div>
+    <div id="poll-result" class="metrics"></div>
+  </section>
+
+  <section>
+    <h2>八、听众端（匿名标记试听与投票）</h2>
+    <p class="hint">每位听众只看到自己的匿名标记与两条匿名试听链接，不显示真实录音名。投票或改选后立即返回带序号与摘要的回执。</p>
+    <div class="panel" style="max-height:420px;overflow:auto">
+      <table id="poll-listeners">
+        <thead><tr>
+          <th>匿名标记</th><th>先听</th><th>次听</th><th>投票</th><th>当前选择</th><th>回执</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>九、回执压测（20 人/秒回投或改票）</h2>
+    <div class="toolbar">
+      <label>时长（秒）<input id="stress-seconds" type="number" min="1" max="600" value="10"></label>
+      <label>速率（人/秒）<input id="stress-rate" type="number" min="1" max="100" value="20"></label>
+      <button id="run-stress">开始压测</button>
+      <span class="hint">验收标准：持续十分钟、每秒 20 人回投/改票，确认回执 P95 ≤ 90ms。</span>
+    </div>
+    <div id="stress-result" class="metrics"></div>
+  </section>
 </main>
 <footer>
   <span id="status"></span>

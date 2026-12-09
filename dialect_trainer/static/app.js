@@ -195,6 +195,7 @@ $("#load-example").addEventListener("click", async () => {
   $("#old-sel").value = data.defaults.old;
   $("#new-sel").value = data.defaults.new;
   renderRecTable();
+  fillPollCandidates();
   setStatus(`示例就绪：三份词表 + ${data.recordings.length} 条旧标签录音`);
 });
 
@@ -264,3 +265,274 @@ $("#run-perf").addEventListener("click", async () => {
 });
 
 setStatus("就绪。点击“载入示例词表与录音”开始。");
+
+// =====================================================================
+// 公开示范名额：匿名试听与投票
+// =====================================================================
+
+const pollState = {
+  id: null,
+  view: null,       // /api/poll 匿名视图
+  audit: null,
+  result: null,
+};
+
+function fillPollCandidates() {
+  const opts = state.recordings.map((r, i) =>
+    `<option value="${i}">${r.name}（旧标签 ${r.old_label}${r.word ? " · " + r.word : ""}）</option>`
+  ).join("");
+  $("#cand-a").innerHTML = opts;
+  $("#cand-b").innerHTML = opts;
+  if (state.recordings.length > 1) $("#cand-b").value = "1";
+}
+
+function pollRecords() {
+  const a = state.recordings[parseInt($("#cand-a").value, 10)];
+  const b = state.recordings[parseInt($("#cand-b").value, 10)];
+  if (!a || !b) throw new Error("请先载入示例录音");
+  return [a, b];
+}
+
+async function refreshPoll() {
+  if (!pollState.id) return;
+  pollState.view = await api(`/api/poll?id=${pollState.id}`);
+  pollState.audit = await api(`/api/poll/audit?id=${pollState.id}`);
+  renderPollState();
+  renderPollAudit();
+  renderPollListeners();
+  if (pollState.view.status === "sealed") {
+    pollState.result = await api(`/api/poll/result?id=${pollState.id}`);
+    renderPollResult();
+  }
+}
+
+function renderPollState() {
+  const v = pollState.view;
+  const sealedTag = v.status === "sealed"
+    ? '<span class="tag-ok">已封票 · 已签发</span>'
+    : '<span class="tag-tbd">投票中</span>';
+  $("#poll-state").innerHTML =
+    `活动 ${v.poll_id} · ${sealedTag} · 当前标记版本 ${v.epoch} · ` +
+    `已投 ${v.counts.voters}/${v.counts.expected_voters} · 回投/改选累计 ${v.counts.ballots} 票`;
+}
+
+function renderPollAudit() {
+  const a = pollState.audit;
+  const order = a.orders;
+  const rows = a.by_real.map((r) => `
+    <tr><td>${r.name}</td><td>${r.word ?? "—"}</td><td class="num">${r.old_label}</td>
+      <td class="num">${r.votes}</td>
+      <td><button class="play" data-url="${r.audio_url}">▶ 核对</button></td></tr>`).join("");
+  const cons = a.consistency.ok
+    ? '<span class="tag-ok">各版票数与真实录音一致 ✓</span>'
+    : '<span class="tag-bad">票数不一致 ✗</span>';
+  $("#poll-audit").innerHTML = `<div class="cards">
+    <div class="card" style="flex:2;min-width:360px">
+      <h4>按真实录音核对票数</h4>
+      <table><thead><tr><th>录音</th><th>词</th><th>旧标签</th><th>真实票数</th><th>试听</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <div class="hint">${cons} · 试听顺序：正序 ${order.forward} 人 / 反序 ${order.reverse} 人</div>
+    </div>
+    <div class="card"><h4>票数口径</h4>
+      <div>已投票听众 ${a.voters}（每人只计最后一次）</div>
+      <div>累计选票事件 ${a.ballots}</div>
+      <div>两版合计 ${a.by_real.reduce((s, r) => s + r.votes, 0)}</div>
+      <div>匿名标记版本 ${a.epoch}</div>
+    </div></div>`;
+}
+
+function renderPollListeners() {
+  const v = pollState.view;
+  const audit = pollState.audit;
+  const byMarker = Object.fromEntries(audit.listeners.map((l) => [l.marker, l]));
+  const tbody = $("#poll-listeners tbody");
+  tbody.innerHTML = "";
+  for (const l of v.listeners) {
+    const a = byMarker[l.marker];
+    const reverse = a.order[0] === 1;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="mono">${l.marker}</td>
+      <td><button class="play" data-url="${l.first_audio}">▶ ${l.first_label}</button>
+          <span class="hint">${reverse ? "反序" : "正序"}</span></td>
+      <td><button class="play" data-url="${l.second_audio}">▶ ${l.second_label}</button></td>
+      <td>
+        <button class="vote" data-marker="${l.marker}" data-label="${l.first_label}">${l.first_label}</button>
+        <button class="vote" data-marker="${l.marker}" data-label="${l.second_label}">${l.second_label}</button>
+      </td>
+      <td class="vote-now mono" data-marker="${l.marker}">${l.vote ? l.vote.label : "—"}</td>
+      <td class="receipt mono" data-marker="${l.marker}">${l.vote
+        ? `#${l.vote.seq}${l.vote.cast_label !== l.vote.label
+            ? " · 原投" + l.vote.cast_label : ""}`
+        : "—"}</td>`;
+    tbody.appendChild(tr);
+  }
+}
+
+function renderPollResult() {
+  const r = pollState.result;
+  const s = r.sealed;
+  const vfy = r.verify;
+  const ok = vfy.valid ? '<span class="tag-ok">验签通过 ✓</span>'
+                       : '<span class="tag-bad">验签失败 ✗</span>';
+  const tally = s.tally.map((t, i) => `
+    <div>${i === s.winner ? "★ " : ""}${t.name}：${t.votes} 票${i === s.winner ? "（入选）" : ""}</div>`).join("");
+  $("#poll-result").innerHTML = `<div class="cards">
+    <div class="card" style="flex:2;min-width:360px">
+      <h4>已签样 ${ok}</h4>
+      <div>入选录音：<span class="mono">${s.candidates[s.winner].name}</span>
+        （${s.candidates[s.winner].word ?? "—"}）</div>
+      ${tally}
+      ${s.tie ? `<div class="tag-tbd">平票，按候选序（较小下标）裁决</div>` : ""}
+      <div class="hint">封票时刻 ${new Date(s.sealed_at * 1000).toLocaleString()}</div>
+      <div>录音指纹：<span class="mono">${s.candidates[s.winner].audio_sha256.slice(0, 16)}…</span></div>
+      <div>签名（${s.signature_alg}）：<span class="mono">${s.signature.slice(0, 24)}…</span></div>
+      <div class="toolbar">
+        <button class="play" data-url="${r.winner_audio_url}">▶ 领回入选录音</button>
+        <a href="${r.winner_download_url}" download>下载 WAV</a>
+      </div>
+    </div>
+    <div class="card"><h4>验签明细</h4>
+      <div>签榜签名 ${vfy.signature_valid ? "✓" : "✗"}</div>
+      <div>封票账本未变 ${vfy.ledger_valid ? "✓" : "✗"}</div>
+      <div>两段录音指纹 ${vfy.audio_valid.every(Boolean) ? "✓" : "✗"}</div>
+      <div>入选录音指纹 ${vfy.winner_audio_valid ? "✓" : "✗"}</div>
+    </div></div>`;
+}
+
+$("#create-poll").addEventListener("click", async () => {
+  try {
+    const [a, b] = pollRecords();
+    setStatus("创建匿名投票…");
+    const data = await api("/api/poll/create", {
+      dataset: $("#poll-dataset").value,
+      names: [a.name, b.name],
+    });
+    pollState.id = data.poll_id;
+    pollState.result = null;
+    $("#poll-msg").textContent = `已创建 ${data.poll_id}：40 名听众匿名标记已就绪`;
+    $("#poll-result").innerHTML = "";
+    await refreshPoll();
+    setStatus(`匿名投票 ${data.poll_id} 已开启`);
+  } catch (e) {
+    $("#poll-msg").textContent = e.message;
+    setStatus(`创建失败：${e.message}`);
+  }
+});
+
+$("#poll-refresh").addEventListener("click", async () => {
+  if (!pollState.id) return setStatus("请先创建匿名投票");
+  await refreshPoll();
+  setStatus("已刷新顾问台");
+});
+
+$("#poll-exchange").addEventListener("click", async () => {
+  if (!pollState.id) return setStatus("请先创建匿名投票");
+  try {
+    const data = await api("/api/poll/exchange", {poll_id: pollState.id});
+    await refreshPoll();
+    setStatus(`已交换匿名标记（版本 ${data.epoch}）；既往真实票数保持不变`);
+  } catch (e) {
+    setStatus(`交换失败：${e.message}`);
+  }
+});
+
+$("#poll-seal").addEventListener("click", async () => {
+  if (!pollState.id) return setStatus("请先创建匿名投票");
+  try {
+    pollState.result = await api("/api/poll/seal", {poll_id: pollState.id});
+    await refreshPoll();
+    renderPollResult();
+    setStatus(`已封票并签发：入选 ${pollState.result.sealed.candidates[pollState.result.sealed.winner].name}`);
+  } catch (e) {
+    setStatus(`封票失败：${e.message}`);
+  }
+});
+
+document.addEventListener("click", async (e) => {
+  if (!e.target.classList.contains("vote")) return;
+  const marker = e.target.dataset.marker;
+  const label = e.target.dataset.label;
+  const cell = document.querySelector(`.vote-now[data-marker="${marker}"]`);
+  const rcell = document.querySelector(`.receipt[data-marker="${marker}"]`);
+  try {
+    const t0 = performance.now();
+    const r = await api("/api/poll/vote", {
+      poll_id: pollState.id, marker, label,
+    });
+    const ms = performance.now() - t0;
+    if (cell) cell.textContent = label;
+    if (rcell) rcell.textContent = `#${r.seq} · ${r.receipt_sha256.slice(0, 8)} · ${ms.toFixed(0)}ms`;
+    await refreshPoll();
+  } catch (err) {
+    setStatus(`投票失败：${err.message}`);
+  }
+});
+
+// ---------- 回执压测：每秒 20 人回投/改票，P95 ≤ 90ms ----------
+
+async function stressVote(pollId, marker, label, out) {
+  const t0 = performance.now();
+  try {
+    const r = await api("/api/poll/vote", {poll_id: pollId, marker, label});
+    out.push({ms: performance.now() - t0, ok: true, sha: r.receipt_sha256});
+  } catch (e) {
+    out.push({ms: performance.now() - t0, ok: false, err: e.message});
+  }
+}
+
+function p95of(samples) {
+  if (!samples.length) return 0;
+  const s = [...samples].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(0.95 * s.length))];
+}
+
+$("#run-stress").addEventListener("click", async () => {
+  if (!pollState.id) return setStatus("请先创建匿名投票");
+  if (pollState.view && pollState.view.status === "sealed") {
+    return setStatus("已封票，不能再压测回投");
+  }
+  const seconds = Math.max(1, parseInt($("#stress-seconds").value, 10) || 10);
+  const rate = Math.max(1, parseInt($("#stress-rate").value, 10) || 20);
+  const markers = pollState.view.listeners.map((l) => l.marker);
+  const labels = pollState.view.labels;
+  setStatus(`压测中：${rate} 人/秒 × ${seconds}s…`);
+  $("#stress-result").innerHTML = "";
+  const samples = [];
+  const started = performance.now();
+  let round = 0;
+  for (let sec = 0; sec < seconds; sec++) {
+    const target = started + (sec + 1) * 1000;
+    const batch = [];
+    for (let k = 0; k < rate; k++) {
+      const marker = markers[(sec * rate + k) % markers.length];
+      const label = labels[(round + k) % 2];
+      batch.push(stressVote(pollState.id, marker, label, samples));
+    }
+    await Promise.all(batch);
+    round++;
+    const wait = target - performance.now();
+    if (wait > 0) await new Promise((res) => setTimeout(res, wait));
+  }
+  const oks = samples.filter((s) => s.ok);
+  const ms = oks.map((s) => s.ms);
+  const sorted = [...ms].sort((a, b) => a - b);
+  const p50 = sorted.length ? sorted[Math.floor(0.5 * sorted.length)] : 0;
+  const p95 = p95of(ms);
+  const max = ms.length ? sorted[sorted.length - 1] : 0;
+  const avg = ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : 0;
+  const ok = oks.length === samples.length && p95 <= 90;
+  $("#stress-result").innerHTML = `<div class="cards">
+    <div class="card"><h4>回执延迟（${samples.length} 次）</h4>
+      <div>平均 ${avg.toFixed(1)}ms · P50 ${p50.toFixed(1)}ms · P95 ${p95.toFixed(1)}ms · 最大 ${max.toFixed(1)}ms</div>
+      <div>成功回执 ${oks.length}/${samples.length}</div>
+      <div>${ok ? '<span class="tag-ok">P95 ≤ 90ms ✓</span>' : '<span class="tag-bad">未达标 ✗</span>'}</div>
+    </div>
+    <div class="card"><h4>十分钟外推</h4>
+      <div>本段 ${seconds}s × ${rate}/s = ${samples.length} 次投票</div>
+      <div>十分钟需 12,000 次；按此速率预计 P95 ${p95.toFixed(1)}ms</div>
+    </div></div>`;
+  await refreshPoll();
+  setStatus(`压测完成：P95 ${p95.toFixed(1)}ms（阈值 90ms），${ok ? "达标" : "未达标"}`);
+});
+

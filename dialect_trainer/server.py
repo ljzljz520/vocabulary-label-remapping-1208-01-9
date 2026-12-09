@@ -7,6 +7,19 @@
   POST /api/swap             {words, i, j} → 互换两行后的新词表
   POST /api/update           {old_words, new_words, dataset, seats} → 单次更新 + 评分
   POST /api/compare          {old_words, new_words, dataset} → 单机 vs 双进程逐项对比
+
+匿名试听与投票（见 poll.py）：
+
+  POST /api/poll/create      {dataset, names:[两段录音]} → 新建投票活动
+  GET  /api/polls            活动列表
+  GET  /api/poll?id=         匿名听众视图（匿名标记 + 匿名试听链接）
+  GET  /api/poll/audio       ?poll_id=&marker=&slot=0|1 匿名试听
+  POST /api/poll/vote        {poll_id, marker, label} → 投票/改选回执
+  POST /api/poll/exchange    {poll_id} → 交换匿名标记（既往票数不变）
+  GET  /api/poll/audit?id=   顾问按真实录音核对各版票数
+  POST /api/poll/seal        {poll_id} → 封票并签发入选录音
+  GET  /api/poll/result?id=  已签样 + 验签结果
+  GET  /api/poll/winner_audio ?poll_id=&download= → 领回入选录音
 """
 from __future__ import annotations
 
@@ -20,7 +33,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from . import dataset, trainer
+from . import dataset, poll, trainer
 from .wordlist import WordList
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +42,7 @@ EXAMPLES_DIR = ROOT / "examples"
 PARITY_TOL = 2e-4
 
 _SAFE_NAME = re.compile(r"^[\w.\-]+$")
+POLLS = poll.PollStore(EXAMPLES_DIR)
 
 
 def _run_update(old_words, new_words, kind, seats):
@@ -131,8 +145,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_example()
             elif path == "/api/audio":
                 self._api_audio(parse_qs(url.query))
+            elif path == "/api/polls":
+                self._send_json({"polls": POLLS.ids()})
+            elif path == "/api/poll":
+                self._api_poll(parse_qs(url.query))
+            elif path == "/api/poll/audit":
+                self._api_poll_audit(parse_qs(url.query))
+            elif path == "/api/poll/result":
+                self._api_poll_result(parse_qs(url.query))
+            elif path == "/api/poll/audio":
+                self._api_poll_audio(parse_qs(url.query))
+            elif path == "/api/poll/winner_audio":
+                self._api_poll_winner_audio(parse_qs(url.query))
             else:
                 self._error(404, "未知路径")
+        except poll.PollError as e:
+            self._error(e.status, str(e))
         except Exception as e:  # noqa: BLE001
             self._error(500, f"{type(e).__name__}: {e}")
 
@@ -163,6 +191,51 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "录音不存在")
         self._send_file(f, "audio/wav")
 
+    # ---------- 匿名试听与投票（GET） ----------
+
+    @staticmethod
+    def _first(query, key, default=""):
+        return query.get(key, [default])[0]
+
+    def _api_poll(self, query):
+        pid = self._first(query, "id")
+        self._send_json(POLLS.get(pid).state_view())
+
+    def _api_poll_audit(self, query):
+        pid = self._first(query, "id")
+        recent = int(self._first(query, "recent", "50") or 50)
+        self._send_json(POLLS.get(pid).audit(recent=recent))
+
+    def _api_poll_result(self, query):
+        pid = self._first(query, "id")
+        self._send_json(POLLS.get(pid).result())
+
+    def _api_poll_audio(self, query):
+        pid = self._first(query, "poll_id")
+        marker = self._first(query, "marker")
+        slot = int(self._first(query, "slot", "0") or 0)
+        data, _ = POLLS.get(pid).listener_audio(marker, slot)
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _api_poll_winner_audio(self, query):
+        pid = self._first(query, "poll_id")
+        download = self._first(query, "download") == "1"
+        data, meta = POLLS.get(pid).winner_audio()
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Audio-SHA256", meta["sha256"])
+        disp = "attachment" if download else "inline"
+        self.send_header("Content-Disposition",
+                         f"{disp}; filename=\"{meta['name']}\"")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---------- POST ----------
 
     def do_POST(self):
@@ -174,8 +247,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_update(body)
             elif self.path == "/api/compare":
                 self._api_compare(body)
+            elif self.path == "/api/poll/create":
+                self._api_poll_create(body)
+            elif self.path == "/api/poll/vote":
+                self._api_poll_vote(body)
+            elif self.path == "/api/poll/exchange":
+                self._api_poll_exchange(body)
+            elif self.path == "/api/poll/seal":
+                self._api_poll_seal(body)
             else:
                 self._error(404, "未知路径")
+        except poll.PollError as e:
+            self._error(e.status, str(e))
         except (ValueError, IndexError, KeyError) as e:
             self._error(400, f"{type(e).__name__}: {e}")
         except Exception as e:  # noqa: BLE001
@@ -226,6 +309,36 @@ class Handler(BaseHTTPRequestHandler):
             "pass": max_diff < PARITY_TOL,
         })
 
+    # ---------- 匿名试听与投票（POST） ----------
+
+    def _api_poll_create(self, body):
+        dataset_name = body.get("dataset", "example30")
+        names = body.get("names")
+        if not isinstance(names, list) or len(names) != 2:
+            raise poll.PollBadRequest("必须提交 names：[两段录音]")
+        p = POLLS.create(dataset_name, [str(n) for n in names])
+        self._send_json({"poll_id": p.poll_id, "poll": p.state_view()})
+
+    def _api_poll_vote(self, body):
+        p = POLLS.get(body.get("poll_id", ""))
+        receipt = p.vote(str(body.get("marker", "")), str(body.get("label", "")))
+        self._send_json(receipt)
+
+    def _api_poll_exchange(self, body):
+        p = POLLS.get(body.get("poll_id", ""))
+        self._send_json(p.exchange_markers())
+
+    def _api_poll_seal(self, body):
+        p = POLLS.get(body.get("poll_id", ""))
+        self._send_json(p.seal())
+
+
+class PollServer(ThreadingHTTPServer):
+    """每秒 20 人回投的并发回执：放大监听队列，线程为守护线程。"""
+
+    daemon_threads = True
+    request_queue_size = 256
+
 
 def main():
     parser = argparse.ArgumentParser(description="地方音词表跨版本训练工具")
@@ -233,7 +346,7 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
     dataset.ensure_wordlists(EXAMPLES_DIR)
-    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    srv = PollServer((args.host, args.port), Handler)
     print(f"界面: http://{args.host}:{args.port}/")
     srv.serve_forever()
 
